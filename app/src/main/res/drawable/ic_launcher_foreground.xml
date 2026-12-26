@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Folder body -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M26,34 C26,30.7 28.7,28 32,28 L46,28 L52,34 L76,34 C79.3,34 82,36.7 82,40 L82,74 C82,77.3 79.3,80 76,80 L32,80 C28.7,80 26,77.3 26,74 Z" />
+    <!-- Lock shackle -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0F172A"
+        android:strokeWidth="4"
+        android:pathData="M46,55 L46,49 C46,44.6 49.6,41 54,41 C58.4,41 62,44.6 62,49 L62,55" />
+    <!-- Lock body -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M42,54 L66,54 C67.7,54 69,55.3 69,57 L69,71 C69,72.7 67.7,74 66,74 L42,74 C40.3,74 39,72.7 39,71 L39,57 C39,55.3 40.3,54 42,54 Z" />
+    <!-- Keyhole -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,60 A3,3 0 1,0 54,66 A3,3 0 1,0 54,60 Z M52.6,64.5 L55.4,64.5 L56,69.5 L52,69.5 Z" />
+</vector>
