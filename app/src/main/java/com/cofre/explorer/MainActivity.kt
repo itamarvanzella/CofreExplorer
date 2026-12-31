@@ -196,6 +196,12 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                     },
+                    onShareLocalFiles = ::shareLocalFiles,
+                    onShareVaultEntries = { entries ->
+                        viewModel.prepareVaultEntriesForShare(entries) { staged ->
+                            shareFilesWithMime(staged, fromVault = true)
+                        }
+                    },
                     onViewerWindowModeChange = ::applyViewerWindowMode,
                     onSetPreferredOrientation = ::setPreferredOrientation,
                     onRequestBiometric = ::launchBiometricPrompt
@@ -437,6 +443,87 @@ class MainActivity : AppCompatActivity() {
             null -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
+
+    private fun shareLocalFiles(files: List<File>) {
+        val regularFiles = files.filter { it.exists() && !it.isDirectory }
+        if (regularFiles.isEmpty()) {
+            viewModel.postMessage("Selecione arquivos para compartilhar (pastas não podem ser compartilhadas diretamente).")
+            return
+        }
+        viewModel.clearExplorerSelection()
+        val withMime = regularFiles.map { file -> file to MimeTypes.fromFileName(file.name) }
+        shareFilesWithMime(withMime, fromVault = false)
+    }
+
+    private fun shareFilesWithMime(filesWithMime: List<Pair<File, String>>, fromVault: Boolean) {
+        if (filesWithMime.isEmpty()) return
+
+        val uris = ArrayList<Uri>(filesWithMime.size)
+        val mimes = mutableListOf<String>()
+
+        for ((file, mime) in filesWithMime) {
+            val uri = runCatching {
+                FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            }.getOrNull() ?: continue
+            uris += uri
+            mimes += if (mime == MimeTypes.OCTET_STREAM || mime.isBlank()) "*/*" else mime
+        }
+
+        if (uris.isEmpty()) {
+            viewModel.postMessage("Não foi possível preparar os arquivos para compartilhar.")
+            return
+        }
+
+        if (fromVault) {
+            activeGrantedUris.addAll(uris)
+            viewModel.beginExternalVaultAction()
+        }
+
+        val commonMime = computeCommonShareMimeType(mimes)
+        val shareIntent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = commonMime
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                clipData = ClipData.newRawUri(filesWithMime.first().first.name, uris.first())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            val clip = ClipData.newRawUri("Arquivos", uris.first()).apply {
+                for (i in 1 until uris.size) {
+                    addItem(ClipData.Item(uris[i]))
+                }
+            }
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = commonMime
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+
+        val title = if (uris.size == 1) {
+            "Compartilhar ${filesWithMime.first().first.name}"
+        } else {
+            "Compartilhar ${uris.size} arquivos"
+        }
+
+        runCatching {
+            val chooser = Intent.createChooser(shareIntent, title).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(chooser)
+        }.onFailure {
+            if (fromVault) viewModel.cancelExternalVaultAction()
+            viewModel.postMessage("Nenhum aplicativo encontrado para compartilhar.")
+        }
+    }
+
+    private fun computeCommonShareMimeType(mimes: List<String>): String {
+        val distinct = mimes.distinct()
+        if (distinct.size == 1) return distinct.first()
+        val prefixes = distinct.map { it.substringBefore('/') }.distinct()
+        return if (prefixes.size == 1 && prefixes.first() != "*") "${prefixes.first()}/*" else "*/*"
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -448,6 +535,8 @@ private fun CofreExplorerApp(
     onRequestStoragePermission: () -> Unit,
     onOpenLocalFile: (LocalFileItem) -> Unit,
     onOpenVaultFileExternal: (com.cofre.explorer.vault.VaultEntry) -> Unit,
+    onShareLocalFiles: (List<File>) -> Unit,
+    onShareVaultEntries: (List<com.cofre.explorer.vault.VaultEntry>) -> Unit,
     onViewerWindowModeChange: (edgeToEdge: Boolean, hideSystemBars: Boolean, keepScreenOn: Boolean) -> Unit,
     onSetPreferredOrientation: (Boolean?) -> Unit,
     onRequestBiometric: () -> Unit
@@ -461,11 +550,12 @@ private fun CofreExplorerApp(
         viewModel.clearSnackbar()
     }
 
-    // Hardware back button handles preview -> subfolder -> root cleanly
+    // Hardware back button handles preview -> selection -> subfolder -> root cleanly
     BackHandler(
         enabled = state.previewEntry != null ||
             (state.activeTab == AppTab.EXPLORER && state.selectedExplorerPaths.isNotEmpty()) ||
             (state.activeTab == AppTab.EXPLORER && state.currentDirectoryPath != storageRootPath) ||
+            (state.activeTab == AppTab.VAULT && state.isVaultUnlocked && state.selectedVaultIds.isNotEmpty()) ||
             (state.activeTab == AppTab.VAULT && state.isVaultUnlocked && state.vaultPathStack.isNotEmpty())
     ) {
         when {
@@ -473,6 +563,8 @@ private fun CofreExplorerApp(
             state.activeTab == AppTab.EXPLORER && state.selectedExplorerPaths.isNotEmpty() ->
                 viewModel.clearExplorerSelection()
             state.activeTab == AppTab.EXPLORER -> viewModel.navigateExplorerUp()
+            state.activeTab == AppTab.VAULT && state.selectedVaultIds.isNotEmpty() ->
+                viewModel.clearVaultSelection()
             state.activeTab == AppTab.VAULT -> viewModel.navigateVaultUp()
         }
     }
@@ -557,6 +649,11 @@ private fun CofreExplorerApp(
                             onOpenDirectory = viewModel::loadDirectory,
                             onOpenLocalFile = onOpenLocalFile,
                             onHideItems = { files -> viewModel.hideFilesIntoVault(files) },
+                            onCopyFiles = viewModel::copyExplorerItems,
+                            onCutFiles = viewModel::cutExplorerItems,
+                            onShareFiles = onShareLocalFiles,
+                            onPasteHere = viewModel::pasteIntoCurrentExplorerDir,
+                            onClearClipboard = viewModel::clearClipboard,
                             onSearchChange = viewModel::setExplorerSearchQuery,
                             onSelectSortField = viewModel::selectExplorerSortField,
                             onToggleGridView = viewModel::toggleExplorerGridView,
@@ -564,7 +661,7 @@ private fun CofreExplorerApp(
                             onClearSelection = viewModel::clearExplorerSelection,
                             onCreateFolder = viewModel::createLocalFolder,
                             onRenameFile = viewModel::renameLocalFile,
-                            onDeleteFile = viewModel::deleteLocalFile,
+                            onDeleteFiles = viewModel::deleteLocalFiles,
                             onQuickOpenVault = { viewModel.selectTab(AppTab.VAULT) }
                         )
                     }
@@ -584,14 +681,21 @@ private fun CofreExplorerApp(
                                 onOpenFolder = viewModel::openVaultFolder,
                                 onOpenFilePreview = viewModel::openVaultPreview,
                                 onOpenFileExternally = onOpenVaultFileExternal,
+                                onCopyEntries = viewModel::copyVaultEntries,
+                                onCutEntries = viewModel::cutVaultEntries,
+                                onShareEntries = onShareVaultEntries,
+                                onPasteHere = viewModel::pasteIntoCurrentVaultDir,
+                                onClearClipboard = viewModel::clearClipboard,
+                                onToggleSelection = viewModel::toggleVaultSelection,
+                                onClearSelection = viewModel::clearVaultSelection,
                                 onNavigateStackIndex = viewModel::navigateVaultToStackIndex,
                                 onSearchChange = viewModel::setVaultSearchQuery,
                                 onSelectSortField = viewModel::selectVaultSortField,
                                 onToggleGridView = viewModel::toggleVaultGridView,
                                 onCreateVaultFolder = viewModel::createVaultFolder,
                                 onRenameEntry = viewModel::renameVaultEntry,
-                                onRestoreEntry = viewModel::restoreVaultEntry,
-                                onDeletePermanently = viewModel::deleteVaultEntryPermanently,
+                                onRestoreEntries = viewModel::restoreVaultEntries,
+                                onDeletePermanently = viewModel::deleteVaultEntriesPermanently,
                                 onLockNow = { viewModel.lockVault(switchToExplorer = false) },
                                 onOpenSettings = { showSettingsDialog = true }
                             )
@@ -610,6 +714,7 @@ private fun CofreExplorerApp(
                 openRandomAccess = viewModel::openVaultRandomAccess,
                 onSelectEntry = viewModel::openVaultPreview,
                 onOpenExternal = onOpenVaultFileExternal,
+                onShare = { onShareVaultEntries(listOf(it)) },
                 onWindowModeChange = onViewerWindowModeChange,
                 onSetPreferredOrientation = onSetPreferredOrientation,
                 onRestore = {

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -158,6 +159,7 @@ fun SecureVaultViewer(
     openRandomAccess: (VaultEntry) -> VaultRandomAccessReader,
     onSelectEntry: (VaultEntry) -> Unit,
     onOpenExternal: (VaultEntry) -> Unit,
+    onShare: (VaultEntry) -> Unit,
     onWindowModeChange: (edgeToEdge: Boolean, hideSystemBars: Boolean, keepScreenOn: Boolean) -> Unit,
     onSetPreferredOrientation: (Boolean?) -> Unit,
     onRestore: (VaultEntry) -> Unit,
@@ -202,6 +204,7 @@ fun SecureVaultViewer(
                     onNext = onNext,
                     openRandomAccess = openRandomAccess,
                     onOpenExternal = { onOpenExternal(entry) },
+                    onShare = { onShare(entry) },
                     onRestore = { onRestore(entry) },
                     onClose = onClose,
                     onWindowModeChange = onWindowModeChange,
@@ -222,6 +225,7 @@ fun SecureVaultViewer(
                     onNext = onNext,
                     openRandomAccess = openRandomAccess,
                     onOpenExternal = { onOpenExternal(entry) },
+                    onShare = { onShare(entry) },
                     onRestore = { onRestore(entry) },
                     onClose = onClose
                 )
@@ -237,6 +241,7 @@ fun SecureVaultViewer(
                     onNext = onNext,
                     readBytesInMemory = readBytesInMemory,
                     onOpenExternal = { onOpenExternal(entry) },
+                    onShare = { onShare(entry) },
                     onRestore = { onRestore(entry) },
                     onClose = onClose,
                     onWindowModeChange = onWindowModeChange
@@ -258,6 +263,7 @@ fun SecureVaultViewer(
                         title = entry.name,
                         subtitle = "Cofre seguro • ${Formatters.formatSize(entry.sizeBytes)}",
                         onClose = onClose,
+                        onShare = { onShare(entry) },
                         onOpenExternal = { onOpenExternal(entry) },
                         onRestore = { onRestore(entry) },
                         modifier = Modifier.background(Color(0xCC0F172A))
@@ -308,6 +314,7 @@ private fun ViewerTopBar(
     title: String,
     subtitle: String,
     onClose: () -> Unit,
+    onShare: () -> Unit,
     onOpenExternal: () -> Unit,
     onRestore: () -> Unit,
     modifier: Modifier = Modifier
@@ -340,6 +347,13 @@ private fun ViewerTopBar(
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = onShare) {
+            Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = "Compartilhar",
+                tint = Color.White
             )
         }
         IconButton(onClick = onOpenExternal) {
@@ -396,6 +410,7 @@ private fun FullscreenVideoViewer(
     onNext: () -> Unit,
     openRandomAccess: (VaultEntry) -> VaultRandomAccessReader,
     onOpenExternal: () -> Unit,
+    onShare: () -> Unit,
     onRestore: () -> Unit,
     onClose: () -> Unit,
     onWindowModeChange: (edgeToEdge: Boolean, hideSystemBars: Boolean, keepScreenOn: Boolean) -> Unit,
@@ -529,6 +544,7 @@ private fun FullscreenVideoViewer(
                 title = entry.name,
                 subtitle = Formatters.formatSize(entry.sizeBytes),
                 onClose = onClose,
+                onShare = onShare,
                 onOpenExternal = onOpenExternal,
                 onRestore = onRestore,
                 modifier = Modifier
@@ -688,6 +704,7 @@ private fun FullscreenVideoViewer(
                 title = entry.name,
                 subtitle = "Arraste o dedo para avançar/voltar • ${Formatters.formatSize(entry.sizeBytes)}",
                 onClose = onClose,
+                onShare = onShare,
                 onOpenExternal = onOpenExternal,
                 onRestore = onRestore,
                 modifier = Modifier
@@ -917,6 +934,7 @@ private fun AudioVaultViewer(
     onNext: () -> Unit,
     openRandomAccess: (VaultEntry) -> VaultRandomAccessReader,
     onOpenExternal: () -> Unit,
+    onShare: () -> Unit,
     onRestore: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -998,6 +1016,7 @@ private fun AudioVaultViewer(
             title = entry.name,
             subtitle = "Áudio no Cofre • ${Formatters.formatSize(entry.sizeBytes)}",
             onClose = onClose,
+            onShare = onShare,
             onOpenExternal = onOpenExternal,
             onRestore = onRestore,
             modifier = Modifier.background(Color(0xCC0F172A))
@@ -1154,6 +1173,7 @@ private fun ImageVaultViewer(
     onNext: () -> Unit,
     readBytesInMemory: suspend (VaultEntry) -> ByteArray,
     onOpenExternal: () -> Unit,
+    onShare: () -> Unit,
     onRestore: () -> Unit,
     onClose: () -> Unit,
     onWindowModeChange: (edgeToEdge: Boolean, hideSystemBars: Boolean, keepScreenOn: Boolean) -> Unit
@@ -1185,6 +1205,7 @@ private fun ImageVaultViewer(
                 title = entry.name,
                 subtitle = "Cofre seguro • ${Formatters.formatSize(entry.sizeBytes)}",
                 onClose = onClose,
+                onShare = onShare,
                 onOpenExternal = onOpenExternal,
                 onRestore = onRestore,
                 modifier = Modifier

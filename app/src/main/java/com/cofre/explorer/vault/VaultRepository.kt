@@ -187,6 +187,7 @@ class VaultRepository(
     suspend fun hideSource(
         source: File,
         targetVaultParentId: String? = null,
+        keepOriginal: Boolean = false,
         onProgress: (VaultOperationProgress) -> Unit = {}
     ): HideResult = withContext(Dispatchers.IO) {
         require(source.exists()) { "Arquivo ou pasta não encontrado: ${source.absolutePath}" }
@@ -264,28 +265,40 @@ class VaultRepository(
             // Commit encrypted manifest BEFORE deleting originals so power loss never loses data.
             mutex.withLock {
                 val currentManifest = readManifestLocked()
-                writeManifestLocked(currentManifest.copy(entries = currentManifest.entries + newEntries))
+                val siblingNames = currentManifest.entries
+                    .filter { it.parentId == targetVaultParentId }
+                    .map { it.name.lowercase() }
+                    .toMutableSet()
+                val adjustedEntries = newEntries.map { entry ->
+                    if (entry.id == rootEntryId) {
+                        val safeName = resolveUniqueVaultName(entry.name, entry.isDirectory, siblingNames)
+                        entry.copy(name = safeName)
+                    } else entry
+                }
+                writeManifestLocked(currentManifest.copy(entries = currentManifest.entries + adjustedEntries))
             }
 
-            // Now safely remove original files and empty folders from shared storage.
-            val pathsToPurge = mutableListOf<String>()
-            originalFilePaths.forEach { path ->
-                val f = File(path)
-                if (f.exists() && f.delete()) {
-                    pathsToPurge += path
-                } else if (!f.exists()) {
-                    pathsToPurge += path
+            if (!keepOriginal) {
+                // Now safely remove original files and empty folders from shared storage.
+                val pathsToPurge = mutableListOf<String>()
+                originalFilePaths.forEach { path ->
+                    val f = File(path)
+                    if (f.exists() && f.delete()) {
+                        pathsToPurge += path
+                    } else if (!f.exists()) {
+                        pathsToPurge += path
+                    }
                 }
-            }
-            originalDirectoriesPostOrder.forEach { dir ->
-                if (dir.exists()) {
-                    dir.delete()
-                    pathsToPurge += dir.absolutePath
+                originalDirectoriesPostOrder.forEach { dir ->
+                    if (dir.exists()) {
+                        dir.delete()
+                        pathsToPurge += dir.absolutePath
+                    }
                 }
-            }
 
-            // Immediately evict from Android MediaStore / Google Photos / Gallery.
-            mediaCleaner.purgeHiddenPaths(pathsToPurge)
+                // Immediately evict from Android MediaStore / Google Photos / Gallery.
+                mediaCleaner.purgeHiddenPaths(pathsToPurge)
+            }
 
             HideResult(
                 hiddenFiles = hiddenFilesCount,
@@ -379,6 +392,238 @@ class VaultRepository(
         )
     }
 
+    /**
+     * Decrypts a vaulted folder or file directly into an explicit [targetDirectory].
+     * When [keepInVault] is false, acts as Cut/Move from Vault to Explorer (removes from Vault).
+     * When [keepInVault] is true, acts as Copy from Vault to Explorer (keeps encrypted copy in Vault).
+     */
+    suspend fun exportOrRestoreEntryToDirectory(
+        entryId: String,
+        targetDirectory: File,
+        keepInVault: Boolean,
+        onProgress: (VaultOperationProgress) -> Unit = {}
+    ): RestoreResult = withContext(Dispatchers.IO) {
+        val manifestSnapshot = mutex.withLock { readManifestLocked() }
+        val rootEntry = manifestSnapshot.entries.firstOrNull { it.id == entryId }
+            ?: throw IllegalArgumentException("Item não encontrado no cofre")
+
+        if (!targetDirectory.exists()) targetDirectory.mkdirs()
+        require(targetDirectory.isDirectory) { "Pasta de destino inválida" }
+
+        val childrenByParent = manifestSnapshot.entries.groupBy { it.parentId }
+        val subtreeEntries = collectSubtree(rootEntry, childrenByParent)
+        val totalFiles = subtreeEntries.count { !it.isDirectory }.coerceAtLeast(1)
+        var processedFiles = 0
+        var restoredFolders = 0
+        var restoredFiles = 0
+
+        val restoredPaths = mutableListOf<String>()
+        val blobsToDelete = mutableListOf<File>()
+
+        val desiredRootTarget = File(targetDirectory, rootEntry.name)
+        val rootTarget = resolveUniqueTargetInDir(targetDirectory, rootEntry.name, rootEntry.isDirectory)
+
+        fun exportRecursive(entry: VaultEntry, target: File) {
+            if (entry.isDirectory) {
+                if (!target.exists()) target.mkdirs()
+                restoredFolders++
+                childrenByParent[entry.id].orEmpty().forEach { child ->
+                    exportRecursive(child, File(target, child.name))
+                }
+            } else {
+                onProgress(VaultOperationProgress(processedFiles, totalFiles, entry.name))
+                val blobName = entry.blobFileName
+                    ?: throw IllegalStateException("Blob ausente para ${entry.name}")
+                val blobFile = File(blobsDir, blobName)
+                require(blobFile.exists()) { "Arquivo criptografado ausente: ${entry.name}" }
+
+                target.parentFile?.mkdirs()
+                val safeTarget = resolveSafeTarget(target, isDirectory = false)
+                crypto.decryptFile(blobFile, safeTarget)
+                if (entry.lastModified > 0L) {
+                    safeTarget.setLastModified(entry.lastModified)
+                }
+
+                restoredPaths += safeTarget.absolutePath
+                if (!keepInVault) {
+                    blobsToDelete += blobFile
+                }
+                restoredFiles++
+                processedFiles++
+                onProgress(VaultOperationProgress(processedFiles, totalFiles, entry.name))
+            }
+        }
+
+        exportRecursive(rootEntry, rootTarget)
+
+        if (!keepInVault) {
+            val idsToRemove = subtreeEntries.map { it.id }.toSet()
+            mutex.withLock {
+                val latest = readManifestLocked()
+                writeManifestLocked(latest.copy(entries = latest.entries.filterNot { it.id in idsToRemove }))
+            }
+            blobsToDelete.forEach { runCatching { it.delete() } }
+        }
+
+        mediaCleaner.reindexRestoredPaths(restoredPaths)
+
+        RestoreResult(
+            restoredFiles = restoredFiles,
+            restoredFolders = restoredFolders,
+            destinationPath = rootTarget.absolutePath
+        )
+    }
+
+    /**
+     * Moves one or more vaulted folders/files to another folder ([targetParentId], or null for Vault root).
+     * Instant metadata-only operation inside the encrypted manifest with cycle prevention and safe renaming.
+     */
+    suspend fun moveEntries(
+        entryIds: List<String>,
+        targetParentId: String?
+    ): Int = withContext(Dispatchers.IO) {
+        if (entryIds.isEmpty()) return@withContext 0
+        mutex.withLock {
+            val manifest = readManifestLocked()
+            val byId = manifest.entries.associateBy { it.id }
+
+            if (targetParentId != null) {
+                val targetFolder = byId[targetParentId]
+                require(targetFolder != null && targetFolder.isDirectory) {
+                    "Pasta de destino não encontrada no Cofre"
+                }
+            }
+
+            val siblingNames = manifest.entries
+                .filter { it.parentId == targetParentId && it.id !in entryIds }
+                .map { it.name.lowercase() }
+                .toMutableSet()
+
+            val updates = mutableMapOf<String, VaultEntry>()
+            var movedCount = 0
+
+            for (id in entryIds.distinct()) {
+                val entry = byId[id] ?: continue
+                if (entry.parentId == targetParentId) continue
+                if (entry.isDirectory && isDescendantOrSame(entry.id, targetParentId, byId)) {
+                    throw IllegalArgumentException("Não é possível mover \"${entry.name}\" para dentro dela mesma.")
+                }
+                val safeName = resolveUniqueVaultName(entry.name, entry.isDirectory, siblingNames)
+                siblingNames += safeName.lowercase()
+                updates[entry.id] = entry.copy(parentId = targetParentId, name = safeName)
+                movedCount++
+            }
+
+            if (movedCount > 0) {
+                val nextEntries = manifest.entries.map { updates[it.id] ?: it }
+                writeManifestLocked(manifest.copy(entries = nextEntries))
+            }
+            movedCount
+        }
+    }
+
+    /**
+     * Copies one or more vaulted folders/files to [targetParentId] by cloning encrypted blobs directly
+     * without ever decrypting file contents to disk.
+     */
+    suspend fun copyEntries(
+        entryIds: List<String>,
+        targetParentId: String?,
+        onProgress: (VaultOperationProgress) -> Unit = {}
+    ): Int = withContext(Dispatchers.IO) {
+        if (entryIds.isEmpty()) return@withContext 0
+
+        val snapshot = mutex.withLock { readManifestLocked() }
+        val byId = snapshot.entries.associateBy { it.id }
+        val childrenByParent = snapshot.entries.groupBy { it.parentId }
+
+        if (targetParentId != null) {
+            val targetFolder = byId[targetParentId]
+            require(targetFolder != null && targetFolder.isDirectory) {
+                "Pasta de destino não encontrada no Cofre"
+            }
+        }
+
+        val rootsToCopy = entryIds.distinct().mapNotNull { byId[it] }
+        for (root in rootsToCopy) {
+            if (root.isDirectory && isDescendantOrSame(root.id, targetParentId, byId)) {
+                throw IllegalArgumentException("Não é possível copiar \"${root.name}\" para dentro dela mesma.")
+            }
+        }
+
+        val totalFiles = rootsToCopy
+            .flatMap { collectSubtree(it, childrenByParent) }
+            .count { !it.isDirectory }
+            .coerceAtLeast(1)
+        var processedFiles = 0
+
+        val siblingNames = snapshot.entries
+            .filter { it.parentId == targetParentId }
+            .map { it.name.lowercase() }
+            .toMutableSet()
+
+        val createdEntries = mutableListOf<VaultEntry>()
+        val createdBlobs = mutableListOf<File>()
+        val now = System.currentTimeMillis()
+
+        try {
+            fun cloneRecursive(source: VaultEntry, newParentId: String?, overrideName: String?) {
+                val newId = UUID.randomUUID().toString()
+                val finalName = overrideName ?: source.name
+                if (source.isDirectory) {
+                    createdEntries += source.copy(
+                        id = newId,
+                        name = finalName,
+                        parentId = newParentId,
+                        hiddenAt = now
+                    )
+                    childrenByParent[source.id].orEmpty().forEach { child ->
+                        cloneRecursive(child, newId, null)
+                    }
+                } else {
+                    onProgress(VaultOperationProgress(processedFiles, totalFiles, source.name))
+                    val srcBlobName = source.blobFileName
+                        ?: throw IllegalStateException("Blob ausente para ${source.name}")
+                    val srcBlob = File(blobsDir, srcBlobName)
+                    require(srcBlob.exists()) { "Arquivo criptografado ausente: ${source.name}" }
+
+                    val newBlobName = "${UUID.randomUUID()}.cfv"
+                    val newBlob = File(blobsDir, newBlobName)
+                    srcBlob.copyTo(newBlob, overwrite = false)
+                    createdBlobs += newBlob
+
+                    createdEntries += source.copy(
+                        id = newId,
+                        name = finalName,
+                        parentId = newParentId,
+                        blobFileName = newBlobName,
+                        hiddenAt = now
+                    )
+                    processedFiles++
+                    onProgress(VaultOperationProgress(processedFiles, totalFiles, source.name))
+                }
+            }
+
+            ensureVaultStructure()
+            rootsToCopy.forEach { root ->
+                val safeName = resolveUniqueVaultName(root.name, root.isDirectory, siblingNames)
+                siblingNames += safeName.lowercase()
+                cloneRecursive(root, targetParentId, safeName)
+            }
+
+            if (createdEntries.isNotEmpty()) {
+                mutex.withLock {
+                    val latest = readManifestLocked()
+                    writeManifestLocked(latest.copy(entries = latest.entries + createdEntries))
+                }
+            }
+            rootsToCopy.size
+        } catch (t: Throwable) {
+            createdBlobs.forEach { runCatching { it.delete() } }
+            throw t
+        }
+    }
+
     suspend fun deletePermanently(entryId: String): Int = withContext(Dispatchers.IO) {
         val blobsToDelete = mutableListOf<File>()
         val removedCount = mutex.withLock {
@@ -420,6 +665,52 @@ class VaultRepository(
             val blobFile = File(blobsDir, blobName)
             crypto.decryptToBytes(blobFile, maxBytes = maxBytes)
         }
+
+    private fun isDescendantOrSame(
+        ancestorId: String,
+        candidateId: String?,
+        byId: Map<String, VaultEntry>
+    ): Boolean {
+        var cursor = candidateId
+        val visited = mutableSetOf<String>()
+        while (cursor != null) {
+            if (cursor == ancestorId) return true
+            if (!visited.add(cursor)) break
+            cursor = byId[cursor]?.parentId
+        }
+        return false
+    }
+
+    private fun resolveUniqueVaultName(
+        name: String,
+        isDirectory: Boolean,
+        existingLowercaseNames: Set<String>
+    ): String {
+        if (name.lowercase() !in existingLowercaseNames) return name
+        val dotIndex = if (isDirectory) -1 else name.lastIndexOf('.')
+        val base = if (dotIndex > 0) name.substring(0, dotIndex) else name
+        val ext = if (dotIndex > 0) name.substring(dotIndex) else ""
+        var counter = 1
+        while (true) {
+            val candidate = "$base ($counter)$ext"
+            if (candidate.lowercase() !in existingLowercaseNames) return candidate
+            counter++
+        }
+    }
+
+    private fun resolveUniqueTargetInDir(destDir: File, name: String, isDirectory: Boolean): File {
+        val initial = File(destDir, name)
+        if (!initial.exists()) return initial
+        val dotIndex = if (isDirectory) -1 else name.lastIndexOf('.')
+        val base = if (dotIndex > 0) name.substring(0, dotIndex) else name
+        val ext = if (dotIndex > 0) name.substring(dotIndex) else ""
+        var counter = 1
+        while (true) {
+            val candidate = File(destDir, "$base ($counter)$ext")
+            if (!candidate.exists()) return candidate
+            counter++
+        }
+    }
 
     private fun collectFilesRecursively(root: File): List<File> {
         if (!root.isDirectory) return listOf(root)

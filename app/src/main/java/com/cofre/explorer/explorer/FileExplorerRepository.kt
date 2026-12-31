@@ -268,4 +268,78 @@ class FileExplorerRepository {
     fun deleteRecursively(file: File): Boolean {
         return file.deleteRecursively()
     }
+
+    fun copyItem(source: File, destDir: File): File {
+        require(source.exists()) { "Item não encontrado: ${source.name}" }
+        if (!destDir.exists()) destDir.mkdirs()
+        require(destDir.isDirectory) { "Pasta de destino inválida" }
+
+        if (source.isDirectory && isSameOrDescendant(source, destDir)) {
+            throw IllegalArgumentException("Não é possível copiar \"${source.name}\" para dentro dela mesma.")
+        }
+
+        val target = resolveUniqueTarget(destDir, source.name, source.isDirectory)
+        copyRecursivelyPreservingMeta(source, target)
+        return target
+    }
+
+    fun moveItem(source: File, destDir: File): File {
+        require(source.exists()) { "Item não encontrado: ${source.name}" }
+        if (!destDir.exists()) destDir.mkdirs()
+        require(destDir.isDirectory) { "Pasta de destino inválida" }
+
+        if (source.parentFile?.canonicalPath == destDir.canonicalPath) {
+            return source
+        }
+        if (source.isDirectory && isSameOrDescendant(source, destDir)) {
+            throw IllegalArgumentException("Não é possível mover \"${source.name}\" para dentro dela mesma.")
+        }
+
+        val target = resolveUniqueTarget(destDir, source.name, source.isDirectory)
+        if (source.renameTo(target)) {
+            return target
+        }
+
+        // Cross-filesystem fallback: copy recursively, verify, then delete original
+        copyRecursivelyPreservingMeta(source, target)
+        require(target.exists()) { "Falha ao transferir \"${source.name}\"" }
+        source.deleteRecursively()
+        return target
+    }
+
+    private fun isSameOrDescendant(ancestorDir: File, candidateDir: File): Boolean {
+        val ancestorPath = ancestorDir.canonicalPath
+        val candidatePath = candidateDir.canonicalPath
+        return candidatePath == ancestorPath || candidatePath.startsWith("$ancestorPath${File.separator}")
+    }
+
+    private fun copyRecursivelyPreservingMeta(source: File, target: File) {
+        if (source.isDirectory) {
+            if (!target.exists()) target.mkdirs()
+            source.listFiles()?.forEach { child ->
+                copyRecursivelyPreservingMeta(child, File(target, child.name))
+            }
+            runCatching { target.setLastModified(source.lastModified()) }
+        } else {
+            target.parentFile?.mkdirs()
+            source.copyTo(target, overwrite = false)
+            runCatching { target.setLastModified(source.lastModified()) }
+        }
+    }
+
+    private fun resolveUniqueTarget(destDir: File, name: String, isDirectory: Boolean): File {
+        val initial = File(destDir, name)
+        if (!initial.exists()) return initial
+
+        val dotIndex = if (isDirectory) -1 else name.lastIndexOf('.')
+        val base = if (dotIndex > 0) name.substring(0, dotIndex) else name
+        val ext = if (dotIndex > 0) name.substring(dotIndex) else ""
+
+        var counter = 1
+        while (true) {
+            val candidate = File(destDir, "$base ($counter)$ext")
+            if (!candidate.exists()) return candidate
+            counter++
+        }
+    }
 }

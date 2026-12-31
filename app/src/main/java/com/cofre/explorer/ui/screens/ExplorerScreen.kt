@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.VideoFile
@@ -55,6 +58,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,6 +93,7 @@ import com.cofre.explorer.explorer.MimeTypes
 import com.cofre.explorer.explorer.SortField
 import com.cofre.explorer.ui.MainUiState
 import com.cofre.explorer.ui.ThumbnailLoader
+import com.cofre.explorer.ui.components.ClipboardPasteBar
 import com.cofre.explorer.ui.components.FileThumbnailBox
 import com.cofre.explorer.ui.components.SortFilterBar
 import com.cofre.explorer.ui.theme.FolderAmber
@@ -107,6 +112,11 @@ fun ExplorerScreen(
     onOpenDirectory: (File) -> Unit,
     onOpenLocalFile: (LocalFileItem) -> Unit,
     onHideItems: (List<File>) -> Unit,
+    onCopyFiles: (List<File>) -> Unit,
+    onCutFiles: (List<File>) -> Unit,
+    onShareFiles: (List<File>) -> Unit,
+    onPasteHere: () -> Unit,
+    onClearClipboard: () -> Unit,
     onSearchChange: (String) -> Unit,
     onSelectSortField: (SortField) -> Unit,
     onToggleGridView: () -> Unit,
@@ -114,7 +124,7 @@ fun ExplorerScreen(
     onClearSelection: () -> Unit,
     onCreateFolder: (String) -> Unit,
     onRenameFile: (File, String) -> Unit,
-    onDeleteFile: (File) -> Unit,
+    onDeleteFiles: (List<File>) -> Unit,
     onQuickOpenVault: () -> Unit
 ) {
     if (!state.hasStoragePermission) {
@@ -124,7 +134,7 @@ fun ExplorerScreen(
 
     var itemPendingHide by remember { mutableStateOf<List<File>?>(null) }
     var itemPendingRename by remember { mutableStateOf<LocalFileItem?>(null) }
-    var itemPendingDelete by remember { mutableStateOf<LocalFileItem?>(null) }
+    var itemsPendingDelete by remember { mutableStateOf<List<File>?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
 
     val filteredItems = remember(state.explorerItems, state.explorerSearchQuery) {
@@ -133,9 +143,16 @@ fun ExplorerScreen(
         else state.explorerItems.filter { it.name.contains(q, ignoreCase = true) }
     }
 
+    val selectedFiles = remember(state.selectedExplorerPaths) {
+        state.selectedExplorerPaths.map { File(it) }
+    }
+    val hasSelectedRegularFile = remember(selectedFiles) {
+        selectedFiles.any { !it.isDirectory }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Quick Vault banner / easy 1-tap access card
+            // Quick Vault banner or multi-select action bar
             if (state.selectedExplorerPaths.isEmpty()) {
                 QuickVaultAccessCard(
                     folderCount = state.vaultStats.folderCount,
@@ -146,10 +163,13 @@ fun ExplorerScreen(
             } else {
                 SelectionActionBar(
                     selectedCount = state.selectedExplorerPaths.size,
+                    canShare = hasSelectedRegularFile,
                     onClear = onClearSelection,
-                    onHideSelected = {
-                        itemPendingHide = state.selectedExplorerPaths.map { File(it) }
-                    }
+                    onCopy = { onCopyFiles(selectedFiles) },
+                    onCut = { onCutFiles(selectedFiles) },
+                    onShare = { onShareFiles(selectedFiles) },
+                    onHideSelected = { itemPendingHide = selectedFiles },
+                    onDeleteSelected = { itemsPendingDelete = selectedFiles }
                 )
             }
 
@@ -257,7 +277,7 @@ fun ExplorerScreen(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 104.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -277,9 +297,12 @@ fun ExplorerScreen(
                                     }
                                 },
                                 onLongClick = { onToggleSelection(item.path) },
+                                onCopyClick = { onCopyFiles(listOf(item.file)) },
+                                onCutClick = { onCutFiles(listOf(item.file)) },
+                                onShareClick = { onShareFiles(listOf(item.file)) },
                                 onHideClick = { itemPendingHide = listOf(item.file) },
                                 onRenameClick = { itemPendingRename = item },
-                                onDeleteClick = { itemPendingDelete = item }
+                                onDeleteClick = { itemsPendingDelete = listOf(item.file) }
                             )
                         }
                     }
@@ -287,7 +310,7 @@ fun ExplorerScreen(
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 96.dp)
+                        contentPadding = PaddingValues(bottom = 104.dp)
                     ) {
                         items(filteredItems, key = { it.path }) { item ->
                             val isSelected = item.path in state.selectedExplorerPaths
@@ -305,9 +328,12 @@ fun ExplorerScreen(
                                     }
                                 },
                                 onLongClick = { onToggleSelection(item.path) },
+                                onCopyClick = { onCopyFiles(listOf(item.file)) },
+                                onCutClick = { onCutFiles(listOf(item.file)) },
+                                onShareClick = { onShareFiles(listOf(item.file)) },
                                 onHideClick = { itemPendingHide = listOf(item.file) },
                                 onRenameClick = { itemPendingRename = item },
-                                onDeleteClick = { itemPendingDelete = item }
+                                onDeleteClick = { itemsPendingDelete = listOf(item.file) }
                             )
                         }
                     }
@@ -315,9 +341,10 @@ fun ExplorerScreen(
             }
         }
 
+        // Bottom overlay: either Selection Hide FAB or Clipboard Paste Bar
         if (state.selectedExplorerPaths.isNotEmpty()) {
             ExtendedFloatingActionButton(
-                onClick = { itemPendingHide = state.selectedExplorerPaths.map { File(it) } },
+                onClick = { itemPendingHide = selectedFiles },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(16.dp),
@@ -325,6 +352,14 @@ fun ExplorerScreen(
                 contentColor = MaterialTheme.colorScheme.onSecondary,
                 icon = { Icon(Icons.Default.VisibilityOff, contentDescription = null) },
                 text = { Text("Ocultar (${state.selectedExplorerPaths.size})") }
+            )
+        } else if (state.clipboard != null) {
+            ClipboardPasteBar(
+                clipboard = state.clipboard,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onPasteHere = onPasteHere,
+                onCancel = onClearClipboard,
+                modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
     }
@@ -395,27 +430,38 @@ fun ExplorerScreen(
     }
 
     // Delete Confirmation Dialog
-    itemPendingDelete?.let { target ->
+    itemsPendingDelete?.let { targets ->
+        val title = if (targets.size == 1) {
+            "Excluir \"${targets.first().name}\"?"
+        } else {
+            "Excluir ${targets.size} itens selecionados?"
+        }
         AlertDialog(
-            onDismissRequest = { itemPendingDelete = null },
-            title = { Text("Excluir \"${target.name}\"?") },
+            onDismissRequest = { itemsPendingDelete = null },
+            title = { Text(title) },
             text = {
                 Text(
-                    if (target.isDirectory) "Esta pasta e todo o seu conteúdo serão excluídos permanentemente."
-                    else "Este arquivo será excluído permanentemente do aparelho."
+                    if (targets.size == 1 && targets.first().isDirectory) {
+                        "Esta pasta e todo o seu conteúdo serão excluídos permanentemente."
+                    } else {
+                        "Os itens selecionados serão excluídos permanentemente do aparelho."
+                    }
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    val f = target.file
-                    itemPendingDelete = null
-                    onDeleteFile(f)
-                }) {
+                Button(
+                    onClick = {
+                        val toDelete = targets
+                        itemsPendingDelete = null
+                        onDeleteFiles(toDelete)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
                     Text("Excluir")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { itemPendingDelete = null }) {
+                TextButton(onClick = { itemsPendingDelete = null }) {
                     Text("Cancelar")
                 }
             }
@@ -489,8 +535,13 @@ private fun QuickVaultAccessCard(
 @Composable
 private fun SelectionActionBar(
     selectedCount: Int,
+    canShare: Boolean,
     onClear: () -> Unit,
-    onHideSelected: () -> Unit
+    onCopy: () -> Unit,
+    onCut: () -> Unit,
+    onShare: () -> Unit,
+    onHideSelected: () -> Unit,
+    onDeleteSelected: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.primaryContainer,
@@ -500,22 +551,34 @@ private fun SelectionActionBar(
         shape = RoundedCornerShape(14.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onClear) {
                 Icon(Icons.Default.Close, contentDescription = "Cancelar seleção")
             }
             Text(
-                text = "$selectedCount selecionado(s)",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
+                text = "$selectedCount",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = onHideSelected) {
-                Icon(Icons.Default.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Ocultar")
+            IconButton(onClick = onCopy) {
+                Icon(Icons.Default.ContentCopy, contentDescription = "Copiar")
+            }
+            IconButton(onClick = onCut) {
+                Icon(Icons.Default.ContentCut, contentDescription = "Recortar / Mover")
+            }
+            if (canShare) {
+                IconButton(onClick = onShare) {
+                    Icon(Icons.Default.Share, contentDescription = "Compartilhar")
+                }
+            }
+            IconButton(onClick = onHideSelected) {
+                Icon(Icons.Default.VisibilityOff, contentDescription = "Ocultar no Cofre", tint = VaultEmerald)
+            }
+            IconButton(onClick = onDeleteSelected) {
+                Icon(Icons.Default.Delete, contentDescription = "Excluir", tint = MaterialTheme.colorScheme.error)
             }
         }
     }
@@ -579,6 +642,9 @@ private fun ExplorerItemRow(
     thumbnailLoader: ThumbnailLoader,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onCopyClick: () -> Unit,
+    onCutClick: () -> Unit,
+    onShareClick: () -> Unit,
     onHideClick: () -> Unit,
     onRenameClick: () -> Unit,
     onDeleteClick: () -> Unit
@@ -672,35 +738,17 @@ private fun ExplorerItemRow(
             IconButton(onClick = { menuExpanded = true }) {
                 Icon(Icons.Default.MoreVert, contentDescription = "Mais opções")
             }
-            DropdownMenu(
+            ExplorerItemDropdownMenu(
                 expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Ocultar no Cofre") },
-                    leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = VaultEmerald) },
-                    onClick = {
-                        menuExpanded = false
-                        onHideClick()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Renomear") },
-                    leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onRenameClick()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Excluir") },
-                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                    onClick = {
-                        menuExpanded = false
-                        onDeleteClick()
-                    }
-                )
-            }
+                isDirectory = item.isDirectory,
+                onDismiss = { menuExpanded = false },
+                onCopyClick = onCopyClick,
+                onCutClick = onCutClick,
+                onShareClick = onShareClick,
+                onHideClick = onHideClick,
+                onRenameClick = onRenameClick,
+                onDeleteClick = onDeleteClick
+            )
         }
     }
 }
@@ -713,6 +761,9 @@ private fun ExplorerGridCard(
     thumbnailLoader: ThumbnailLoader,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onCopyClick: () -> Unit,
+    onCutClick: () -> Unit,
+    onShareClick: () -> Unit,
     onHideClick: () -> Unit,
     onRenameClick: () -> Unit,
     onDeleteClick: () -> Unit
@@ -793,35 +844,17 @@ private fun ExplorerGridCard(
                             modifier = Modifier.size(16.dp)
                         )
                     }
-                    DropdownMenu(
+                    ExplorerItemDropdownMenu(
                         expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Ocultar no Cofre") },
-                            leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = VaultEmerald) },
-                            onClick = {
-                                menuExpanded = false
-                                onHideClick()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Renomear") },
-                            leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onRenameClick()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Excluir") },
-                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                            onClick = {
-                                menuExpanded = false
-                                onDeleteClick()
-                            }
-                        )
-                    }
+                        isDirectory = item.isDirectory,
+                        onDismiss = { menuExpanded = false },
+                        onCopyClick = onCopyClick,
+                        onCutClick = onCutClick,
+                        onShareClick = onShareClick,
+                        onHideClick = onHideClick,
+                        onRenameClick = onRenameClick,
+                        onDeleteClick = onDeleteClick
+                    )
                 }
             }
 
@@ -842,6 +875,75 @@ private fun ExplorerGridCard(
                 modifier = Modifier.padding(start = 2.dp, end = 2.dp, bottom = 2.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun ExplorerItemDropdownMenu(
+    expanded: Boolean,
+    isDirectory: Boolean,
+    onDismiss: () -> Unit,
+    onCopyClick: () -> Unit,
+    onCutClick: () -> Unit,
+    onShareClick: () -> Unit,
+    onHideClick: () -> Unit,
+    onRenameClick: () -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss
+    ) {
+        DropdownMenuItem(
+            text = { Text("Copiar") },
+            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                onCopyClick()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("Recortar / Mover") },
+            leadingIcon = { Icon(Icons.Default.ContentCut, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                onCutClick()
+            }
+        )
+        if (!isDirectory) {
+            DropdownMenuItem(
+                text = { Text("Compartilhar") },
+                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onShareClick()
+                }
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("Ocultar no Cofre") },
+            leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = VaultEmerald) },
+            onClick = {
+                onDismiss()
+                onHideClick()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("Renomear") },
+            leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                onRenameClick()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("Excluir") },
+            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            onClick = {
+                onDismiss()
+                onDeleteClick()
+            }
+        )
     }
 }
 

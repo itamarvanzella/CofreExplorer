@@ -2,6 +2,17 @@
 
 Gerenciador de arquivos Android com **Cofre Criptografado (AES-256-GCM)** e acesso rápido por **Biometria ou PIN/Senha**, projetado para ocultar pastas inteiras de forma que desapareçam completamente do **Google Fotos**, da **Galeria** e de outros exploradores de arquivos.
 
+## Novidades da versão 1.3.0
+
+- **Copiar, Recortar / Mover e Colar em qualquer lugar**:
+  - Transfira arquivos e pastas inteiras entre pastas no **Explorador**, entre pastas dentro do **Cofre** (movimentação instantânea no manifesto criptografado e cópia clonando os blocos criptografados sem expor conteúdo) e **entre Explorador e Cofre** com a barra flutuante **"Colar"**.
+  - Proteção automática contra ciclos (mover/copiar pasta para dentro de si mesma) e renomeação automática em conflitos de nome.
+- **Compartilhamento nativo (fora e dentro do Cofre)**:
+  - Compartilhe 1 ou vários arquivos selecionados (via menu `⋮`, barra de seleção múltipla ou direto no visualizador interno).
+  - No Cofre, os arquivos são preparados em área efêmera privada (`.nomedia`), mantendo o Cofre desbloqueado durante o compartilhamento e apagando/revogando tudo automaticamente ao trancar.
+- **Seleção múltipla também no Cofre**:
+  - Segure qualquer item/pasta no Cofre para selecionar vários e copiar, recortar, compartilhar, desocultar ou excluir de uma vez.
+
 ## Novidades da versão 1.2.1
 
 - **Vídeo realmente em tela cheia ao girar o aparelho**:
